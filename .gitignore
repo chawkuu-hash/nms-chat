@@ -1,0 +1,15 @@
+# Runtime SQLite database files
+storage/*.sqlite
+storage/*.sqlite-wal
+storage/*.sqlite-shm
+
+# User uploaded media
+uploads/avatars/
+uploads/posts/
+uploads/stories/
+uploads/chat/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+error_log
