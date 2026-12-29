@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 define('NMS_BASE_DIR', dirname(__DIR__));
+define('NMS_BASE_URL', 'https://fgk.ije.mybluehost.me/image/nms');
 define('NMS_DB_PATH', NMS_BASE_DIR . '/storage/nms.sqlite');
 define('NMS_UPLOAD_DIR', NMS_BASE_DIR . '/uploads');
 
@@ -16,11 +17,7 @@ define('NMS_ICE_SERVERS', [
 
 function nms_base_url(): string
 {
-    $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-    $host = $_SERVER['HTTP_HOST'] ?? 'pontpontbagshop.com';
-    $scriptDir = str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/image/nms/index.php'));
-    $base = preg_replace('#/api$#', '', rtrim($scriptDir, '/'));
-    return $scheme . '://' . $host . $base;
+    return rtrim(NMS_BASE_URL, '/');
 }
 
 function nms_cors_headers(): void

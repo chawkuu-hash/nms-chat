@@ -1,7 +1,7 @@
 # NMS Flutter REST API Documentation
 
-- **Base URL:** `https://pontpontbagshop.com/image/nms/api`
-- **Media Base URL:** `https://pontpontbagshop.com/image/nms/` (prepend to `avatar_url`, `image_url`, `media_url`, `file_url`)
+- **Base URL:** `https://fgk.ije.mybluehost.me/image/nms/api`
+- **Media Base URL:** `https://fgk.ije.mybluehost.me/image/nms/` (prepend to `avatar_url`, `image_url`, `media_url`, `file_url`)
 - **Authentication Header:** `Authorization: Bearer <token>`
 - **Response Envelope:**
   ```json

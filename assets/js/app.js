@@ -1,4 +1,5 @@
-const API_BASE = 'api';
+const BASE_URL = 'https://fgk.ije.mybluehost.me/image/nms/';
+const API_BASE = `${BASE_URL}api`;
 let authToken = localStorage.getItem('nms_token') || '';
 let currentUser = null;
 let activeConvId = null;

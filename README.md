@@ -2,7 +2,7 @@
 
 A lightweight, self-hosted **PHP + SQLite** social & messenger platform with a modern responsive **Web App** and a complete **JSON REST API** designed for **Flutter** mobile apps.
 
-- **Live Deployment:** `https://pontpontbagshop.com/image/nms/`
+- **Live Deployment:** `https://fgk.ije.mybluehost.me/image/nms/`
 - **API Documentation:** See [API_DOCS.md](./API_DOCS.md)
 
 ## Features
