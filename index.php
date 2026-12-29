@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Myanmar:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="assets/css/app.css?v=2">
+    <link rel="stylesheet" href="assets/css/app.css?v=3">
 </head>
 <body>
     <!-- Toast Container -->
@@ -111,6 +111,7 @@
                         <button class="nav-btn" data-tab="chat" onclick="switchTab('chat')">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                             <span>Chat</span>
+                            <span id="chat-unread-badge" class="unread-badge hidden">0</span>
                         </button>
                         <button class="nav-btn" data-tab="friends" onclick="switchTab('friends')">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -224,16 +225,39 @@
 
                             <div id="messages-box" class="messages-box"></div>
 
+                            <div id="chat-reply-bar" class="chat-reply-bar hidden">
+                                <div class="reply-bar-info">
+                                    <span class="xs" style="font-weight:700;color:var(--primary);" id="reply-bar-sender">Replying</span>
+                                    <span class="xs muted truncate" id="reply-bar-preview"></span>
+                                </div>
+                                <button type="button" class="btn ghost xs" onclick="clearReplyTo()">✕</button>
+                            </div>
+
                             <div id="chat-attach-bar" class="chat-attach-bar hidden">
                                 <span id="chat-file-name" class="sm truncate"></span>
                                 <button type="button" class="btn ghost xs" onclick="clearChatFile()">✕</button>
                             </div>
 
-                            <form class="chat-input-bar" onsubmit="sendMessage(event)">
+                            <div id="voice-rec-bar" class="voice-rec-bar hidden">
+                                <div class="voice-rec-status">
+                                    <span class="rec-dot"></span>
+                                    <strong>Recording Voice Note</strong>
+                                    <span id="voice-rec-timer" class="sm">00:00</span>
+                                </div>
+                                <div class="voice-rec-actions">
+                                    <button type="button" class="btn ghost xs" onclick="cancelVoiceRecording()">Cancel</button>
+                                    <button type="button" class="btn primary xs" onclick="stopAndSendVoice()">Send Voice ➤</button>
+                                </div>
+                            </div>
+
+                            <form id="chat-input-form" class="chat-input-bar" onsubmit="sendMessage(event)">
                                 <label class="btn soft sm icon-only file-label" title="Share Image, Video, or File">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
                                     <input type="file" id="chat-file" hidden onchange="handleChatFileSelect(this)">
                                 </label>
+                                <button type="button" class="btn soft sm icon-only" onclick="startVoiceRecording()" title="Record Voice Note">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                                </button>
                                 <input type="text" id="chat-text" placeholder="Write a message..." autocomplete="off">
                                 <button type="submit" id="btn-chat-send" class="btn primary sm">Send</button>
                             </form>
@@ -445,6 +469,7 @@
             <button class="mnav-btn" data-tab="chat" onclick="switchTab('chat')">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                 <span>Chat</span>
+                <span id="mchat-unread-badge" class="unread-badge m-badge hidden">0</span>
             </button>
             <button class="mnav-btn" data-tab="friends" onclick="switchTab('friends')">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
@@ -628,6 +653,6 @@
         </div>
     </div>
 
-    <script src="assets/js/app.js?v=2"></script>
+    <script src="assets/js/app.js?v=3"></script>
 </body>
 </html>

@@ -17,12 +17,29 @@ final class Upload
         'video/3gpp' => '3gp',
     ];
 
+    private const AUDIO_MIMES = [
+        'audio/webm' => 'webm',
+        'audio/ogg' => 'ogg',
+        'application/ogg' => 'ogg',
+        'audio/mpeg' => 'mp3',
+        'audio/mp3' => 'mp3',
+        'audio/mp4' => 'm4a',
+        'audio/x-m4a' => 'm4a',
+        'audio/aac' => 'aac',
+        'audio/wav' => 'wav',
+        'audio/x-wav' => 'wav',
+        'audio/opus' => 'opus',
+        'audio/3gpp' => '3gp',
+    ];
+
+    private const AUDIO_EXTENSIONS = ['webm', 'ogg', 'oga', 'mp3', 'm4a', 'wav', 'aac', 'opus', '3gp'];
+
     private const BLOCKED_EXTENSIONS = [
         'php', 'phtml', 'php3', 'php4', 'php5', 'php7', 'php8',
         'phar', 'pl', 'py', 'rb', 'jsp', 'asp', 'aspx', 'sh', 'cgi', 'exe', 'bat', 'cmd'
     ];
 
-    public static function handle(string $field, string $category, string $mode = 'image'): array
+    public static function handle(string $field, string $category, string $mode = 'image', ?string $hintType = null): array
     {
         if (!isset($_FILES[$field]) || !is_array($_FILES[$field])) {
             Response::error("Missing file field: {$field}", 400);
@@ -65,7 +82,20 @@ final class Upload
                 Response::error('Only image or video files are allowed', 400);
             }
         } elseif ($mode === 'any') {
-            if (isset(self::IMAGE_MIMES[$mime])) {
+            // Handle Voice Note / Audio explicitly first (finfo often labels webm/ogg audio as video/webm)
+            if ($hintType === 'audio' && (
+                isset(self::AUDIO_MIMES[$mime])
+                || $mime === 'video/webm'
+                || $mime === 'video/ogg'
+                || in_array($origExt, self::AUDIO_EXTENSIONS, true)
+            )) {
+                $ext = self::AUDIO_MIMES[$mime]
+                    ?? (in_array($origExt, self::AUDIO_EXTENSIONS, true) ? $origExt : 'webm');
+                $detectedType = 'audio';
+            } elseif (isset(self::AUDIO_MIMES[$mime])) {
+                $ext = self::AUDIO_MIMES[$mime];
+                $detectedType = 'audio';
+            } elseif (isset(self::IMAGE_MIMES[$mime])) {
                 $ext = self::IMAGE_MIMES[$mime];
                 $detectedType = 'image';
             } elseif (isset(self::VIDEO_MIMES[$mime])) {

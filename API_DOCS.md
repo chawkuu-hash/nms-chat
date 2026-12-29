@@ -76,13 +76,17 @@ All endpoints below return `403 Forbidden` for non-admin accounts.
 
 ---
 
-## 3. Profile Posts & Feed
-- `GET /posts?scope=feed|profile&user_id={id}&limit=30&offset=0`
+## 3. Profile Posts, Likes & Comments
+- `GET /posts?scope=feed|profile&user_id={id}&limit=30&offset=0` — Includes `like_count`, `liked_by_me`, `comment_count`
 - `POST /posts` — `multipart/form-data` or JSON:
   - Text only: `content`
   - Image only: `image` (file)
   - Image + Text: both `content` and `image`
-- `DELETE /posts/{id}`
+- `DELETE /posts/{id}` — Delete own post (or any post for admin)
+- `POST /posts/{id}/like` — Toggle like/unlike -> returns `{ "post_id", "liked": true|false, "like_count" }`
+- `GET /posts/{id}/comments` — List comments for a post
+- `POST /posts/{id}/comments` — Add comment `{ "content": "..." }` -> returns `{ "comment", "comment_count" }`
+- `DELETE /posts/{id}/comments/{comment_id}` — Delete comment (author, post owner, or admin)
 
 ---
 
@@ -93,15 +97,20 @@ All endpoints below return `403 Forbidden` for non-admin accounts.
 
 ---
 
-## 5. Personal & Group Chat
-- `GET /conversations` — All conversations with `members`, `peer`, `last_message`
+## 5. Personal & Group Chat (Unread Badges, Read Receipts, Voice Notes, Reply & Delete)
+- `GET /conversations` — Returns `{ "conversations": [...], "total_unread": 3 }`; each conversation includes `unread_count`, `my_last_read_id`, `peer_last_read_id`, `members`, `peer`, `last_message`
 - `POST /conversations/direct` — `{ "user_id": 2 }`
 - `POST /conversations/group` — `{ "title": "My Group", "member_ids": [2, 3] }`
 - `POST /conversations/{id}/members` — `{ "action": "add" | "remove", "user_id": 4 }`
-- `GET /conversations/{id}/messages?after_id=0&limit=50`
+- `POST /conversations/{id}/read` — Mark messages as read (`{ "message_id": 42 }`, optional — defaults to latest message); returns `total_unread`
+- `GET /conversations/{id}/messages?after_id=0&limit=50&mark_read=1` — Returns `messages` (each with `reply_to`, `duration_sec`, `is_deleted`), `peer_last_read_id`, `deleted_ids`, and `total_unread`
 - `POST /conversations/{id}/messages` — `multipart/form-data`:
   - `content` (text)
-  - `file` (optional image, video, or any file; server auto-detects `message_type`: `image`, `video`, `file`, or `text`)
+  - `file` (optional image, video, audio voice note, or any file; server sets `message_type`: `image`, `video`, `audio`, `file`, or `text`)
+  - `message_type` (optional hint, set `"audio"` when uploading recorded voice notes)
+  - `duration_sec` (optional integer seconds for voice notes)
+  - `reply_to_id` (optional message ID to reply to)
+- `DELETE /conversations/{id}/messages/{message_id}` — Soft-delete a message (sender or admin)
 
 ---
 

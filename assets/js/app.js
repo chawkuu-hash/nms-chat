@@ -7,6 +7,18 @@ let chatPollTimer = null;
 let incomingCallTimer = null;
 let conversationsCache = [];
 let viewingProfileId = null;
+let unreadPollTimer = null;
+let activePeerLastReadId = 0;
+let replyToMessage = null;
+let messagesCache = new Map();
+
+// Voice Note Recorder state
+let mediaRecorder = null;
+let voiceChunks = [];
+let voiceStream = null;
+let voiceTimerInterval = null;
+let voiceSeconds = 0;
+let voiceCancelled = false;
 
 // WebRTC state
 let pc = null;
@@ -240,6 +252,8 @@ async function handleLogout() {
     activeConvId = null;
     clearInterval(chatPollTimer);
     clearInterval(incomingCallTimer);
+    clearInterval(unreadPollTimer);
+    updateUnreadBadges(0);
     document.getElementById('nav-admin-btn')?.classList.add('hidden');
     document.getElementById('mnav-admin-btn')?.classList.add('hidden');
     document.getElementById('app-view').classList.add('hidden');
@@ -263,6 +277,7 @@ function setSession(token, user) {
     switchTab(isAdmin ? 'admin' : 'feed');
     refreshFriendRequestDot();
     startIncomingCallPoller();
+    startUnreadPoller();
 }
 
 function updateTopUser() {
@@ -361,7 +376,7 @@ async function viewStory(s) {
     loadStories();
 }
 
-/* ==================== POSTS ==================== */
+/* ==================== POSTS (LIKE & COMMENT) ==================== */
 function renderPosts(posts, containerId) {
     const box = document.getElementById(containerId);
     if (!posts.length) {
@@ -371,7 +386,7 @@ function renderPosts(posts, containerId) {
     box.innerHTML = posts.map(p => {
         const canDelete = currentUser && (p.user_id === currentUser.id || currentUser.is_admin);
         return `
-        <article class="card post-card">
+        <article class="card post-card" data-post-id="${p.id}" data-post-owner="${p.user_id}">
             <div class="post-head">
                 <div class="post-head-left" onclick="openProfile(${p.user_id})">
                     <img src="${esc(p.avatar_url || DEFAULT_AVATAR)}" class="avatar-sm" alt="">
@@ -384,9 +399,114 @@ function renderPosts(posts, containerId) {
             </div>
             ${p.content ? `<div class="post-content">${esc(p.content)}</div>` : ''}
             ${p.image_url ? `<img src="${esc(p.image_url)}" class="post-img" alt="post" onclick="openLightbox('${esc(p.image_url)}')">` : ''}
+            <div class="post-footer">
+                <button type="button" id="like-btn-${containerId}-${p.id}" class="post-action-btn ${p.liked_by_me ? 'liked' : ''}" onclick="togglePostLike(${p.id}, '${containerId}')">
+                    <span>${p.liked_by_me ? '❤️' : '🤍'}</span>
+                    <span id="like-cnt-${containerId}-${p.id}">${p.like_count || 0}</span>
+                </button>
+                <button type="button" class="post-action-btn" onclick="toggleCommentsDrawer(${p.id}, ${p.user_id}, '${containerId}')">
+                    <span>💬</span>
+                    <span id="cmt-cnt-${containerId}-${p.id}">${p.comment_count || 0}</span>
+                </button>
+            </div>
+            <div id="comments-drawer-${containerId}-${p.id}" class="comments-drawer hidden">
+                <div id="comments-list-${containerId}-${p.id}" class="comments-list"></div>
+                <form class="comment-form" onsubmit="submitPostComment(event, ${p.id}, ${p.user_id}, '${containerId}')">
+                    <input type="text" id="cmt-input-${containerId}-${p.id}" placeholder="Write a comment..." autocomplete="off">
+                    <button type="submit" class="btn primary xs">Post</button>
+                </form>
+            </div>
         </article>
     `;
     }).join('');
+}
+
+async function togglePostLike(postId, containerId) {
+    try {
+        const res = await api(`/posts/${postId}/like`, { method: 'POST' });
+        const btn = document.getElementById(`like-btn-${containerId}-${postId}`);
+        if (btn) {
+            btn.classList.toggle('liked', res.liked);
+            btn.innerHTML = `<span>${res.liked ? '❤️' : '🤍'}</span><span id="like-cnt-${containerId}-${postId}">${res.like_count}</span>`;
+        }
+    } catch (err) {
+        showToast(err.message, 'error');
+    }
+}
+
+async function toggleCommentsDrawer(postId, postOwnerId, containerId) {
+    const drawer = document.getElementById(`comments-drawer-${containerId}-${postId}`);
+    if (!drawer) return;
+    const willOpen = drawer.classList.contains('hidden');
+    drawer.classList.toggle('hidden');
+    if (willOpen) {
+        await loadPostComments(postId, postOwnerId, containerId);
+        document.getElementById(`cmt-input-${containerId}-${postId}`)?.focus();
+    }
+}
+
+async function loadPostComments(postId, postOwnerId, containerId) {
+    const listBox = document.getElementById(`comments-list-${containerId}-${postId}`);
+    if (!listBox) return;
+    listBox.innerHTML = '<div class="muted xs">Loading comments...</div>';
+    try {
+        const data = await api(`/posts/${postId}/comments`);
+        if (!data.comments.length) {
+            listBox.innerHTML = '<div class="muted xs">No comments yet. Be the first!</div>';
+            return;
+        }
+        listBox.innerHTML = data.comments.map(c => {
+            const canDel = currentUser && (c.user_id === currentUser.id || postOwnerId === currentUser.id || currentUser.is_admin);
+            return `
+            <div class="comment-item">
+                <img src="${esc(c.avatar_url || DEFAULT_AVATAR)}" class="avatar-xs" alt="" onclick="openProfile(${c.user_id})" style="cursor:pointer;">
+                <div class="comment-body">
+                    <div class="comment-head">
+                        <span class="comment-author" onclick="openProfile(${c.user_id})">${esc(c.username)}</span>
+                        <div style="display:flex;align-items:center;gap:6px;">
+                            <span class="muted xs">${esc(timeAgo(c.created_at))}</span>
+                            ${canDel ? `<button type="button" class="btn ghost xs" style="padding:2px 6px;" onclick="deletePostComment(${postId}, ${c.id}, ${postOwnerId}, '${containerId}')">✕</button>` : ''}
+                        </div>
+                    </div>
+                    <div class="comment-text">${esc(c.content)}</div>
+                </div>
+            </div>
+        `;
+        }).join('');
+    } catch (err) {
+        listBox.innerHTML = `<div class="muted xs">${esc(err.message)}</div>`;
+    }
+}
+
+async function submitPostComment(e, postId, postOwnerId, containerId) {
+    e.preventDefault();
+    const inp = document.getElementById(`cmt-input-${containerId}-${postId}`);
+    const content = (inp?.value || '').trim();
+    if (!content) return;
+    try {
+        const res = await api(`/posts/${postId}/comments`, {
+            method: 'POST',
+            body: JSON.stringify({ content }),
+        });
+        inp.value = '';
+        const cnt = document.getElementById(`cmt-cnt-${containerId}-${postId}`);
+        if (cnt) cnt.textContent = res.comment_count;
+        await loadPostComments(postId, postOwnerId, containerId);
+    } catch (err) {
+        showToast(err.message, 'error');
+    }
+}
+
+async function deletePostComment(postId, commentId, postOwnerId, containerId) {
+    try {
+        const res = await api(`/posts/${postId}/comments/${commentId}`, { method: 'DELETE' });
+        const cnt = document.getElementById(`cmt-cnt-${containerId}-${postId}`);
+        if (cnt) cnt.textContent = res.comment_count;
+        await loadPostComments(postId, postOwnerId, containerId);
+        showToast('Comment deleted', 'info');
+    } catch (err) {
+        showToast(err.message, 'error');
+    }
 }
 
 async function loadFeedPosts() {
@@ -606,11 +726,41 @@ async function respondFriend(userId, action, refreshProfile = false) {
     }
 }
 
-/* ==================== CHAT ==================== */
+/* ==================== CHAT (UNREAD BADGES, READ RECEIPTS, VOICE NOTES, REPLY, DELETE) ==================== */
+function updateUnreadBadges(total) {
+    const count = Number(total) || 0;
+    const label = count > 99 ? '99+' : String(count);
+    ['chat-unread-badge', 'mchat-unread-badge'].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.textContent = label;
+        el.classList.toggle('hidden', count <= 0);
+    });
+}
+
+function startUnreadPoller() {
+    clearInterval(unreadPollTimer);
+    const poll = async () => {
+        if (!authToken || !currentUser) return;
+        try {
+            const data = await api('/conversations');
+            conversationsCache = data.conversations || [];
+            updateUnreadBadges(data.total_unread || 0);
+            const chatTab = document.getElementById('tab-chat');
+            if (chatTab && !chatTab.classList.contains('hidden')) {
+                filterConversations();
+            }
+        } catch (_) {}
+    };
+    poll();
+    unreadPollTimer = setInterval(poll, 5000);
+}
+
 async function loadConversations() {
     const data = await api('/conversations');
     conversationsCache = data.conversations || [];
-    renderConversations(conversationsCache);
+    updateUnreadBadges(data.total_unread || 0);
+    filterConversations();
 }
 
 function filterConversations() {
@@ -619,20 +769,34 @@ function filterConversations() {
     renderConversations(list);
 }
 
+function formatMessagePreview(m) {
+    if (!m) return '';
+    if (m.is_deleted) return 'Message deleted';
+    if (m.content) return m.content;
+    if (m.message_type === 'audio') return '🎙️ Voice message';
+    if (m.message_type === 'image') return '🖼️ Photo';
+    if (m.message_type === 'video') return '🎬 Video';
+    return '📎 ' + (m.file_name || 'File');
+}
+
 function renderConversations(list) {
     const box = document.getElementById('conversations-list');
     box.innerHTML = list.map(c => {
         const preview = c.last_message
-            ? (c.last_message.content || `[${c.last_message.message_type}]`)
+            ? formatMessagePreview(c.last_message)
             : (c.type === 'group' ? `${c.members.length} members` : 'Start chatting');
         const avatar = c.avatar_url || DEFAULT_AVATAR;
+        const unread = c.unread_count || 0;
         return `
         <div class="conv-item ${c.id === activeConvId ? 'active' : ''}" onclick="selectConversation(${c.id}, '${esc(c.title).replace(/'/g, "\\'")}', '${esc(c.type)}', '${esc(avatar).replace(/'/g, "\\'")}')">
             <img src="${esc(avatar)}" class="avatar-sm" alt="">
             <div class="conv-info">
                 <div class="conv-title-row">
                     <span class="conv-name">${esc(c.title)}</span>
-                    ${c.type === 'group' ? '<span class="badge neutral">Group</span>' : ''}
+                    <div class="conv-right-meta">
+                        ${c.type === 'group' ? '<span class="badge neutral">Group</span>' : ''}
+                        ${unread > 0 ? `<span class="unread-badge">${unread > 99 ? '99+' : unread}</span>` : ''}
+                    </div>
                 </div>
                 <div class="conv-preview">${esc(preview)}</div>
             </div>
@@ -679,6 +843,11 @@ async function createGroupChat() {
 async function selectConversation(convId, title, type, avatarUrl = DEFAULT_AVATAR) {
     activeConvId = convId;
     lastMsgId = 0;
+    activePeerLastReadId = 0;
+    messagesCache.clear();
+    clearReplyTo();
+    cancelVoiceRecording();
+
     document.getElementById('chat-layout')?.classList.add('mobile-chat-open');
     document.getElementById('chat-empty').classList.add('hidden');
     document.getElementById('chat-active').classList.remove('hidden');
@@ -686,7 +855,12 @@ async function selectConversation(convId, title, type, avatarUrl = DEFAULT_AVATA
     document.getElementById('chat-subtitle').textContent = type === 'group' ? 'Group Chat' : 'Direct Message';
     document.getElementById('chat-peer-avatar').src = avatarUrl || DEFAULT_AVATAR;
     document.getElementById('messages-box').innerHTML = '';
-    renderConversations(conversationsCache);
+
+    // Locally zero out unread on selected conversation immediately
+    const c = conversationsCache.find(item => item.id === convId);
+    if (c) c.unread_count = 0;
+    filterConversations();
+
     await fetchMessages();
     clearInterval(chatPollTimer);
     chatPollTimer = setInterval(fetchMessages, 2500);
@@ -712,33 +886,136 @@ function clearChatFile() {
     document.getElementById('chat-attach-bar').classList.add('hidden');
 }
 
-async function fetchMessages() {
-    if (!activeConvId) return;
-    const data = await api(`/conversations/${activeConvId}/messages?after_id=${lastMsgId}`);
-    if (!data.messages.length) return;
-    const box = document.getElementById('messages-box');
-    data.messages.forEach(m => {
-        if (m.id > lastMsgId) lastMsgId = m.id;
-        const mine = m.sender_id === currentUser.id;
+function setReplyTo(msgId) {
+    const m = messagesCache.get(msgId);
+    if (!m || m.is_deleted) return;
+    replyToMessage = m;
+    document.getElementById('reply-bar-sender').textContent = `Replying to ${m.sender_name}`;
+    document.getElementById('reply-bar-preview').textContent = formatMessagePreview(m);
+    document.getElementById('chat-reply-bar').classList.remove('hidden');
+    document.getElementById('chat-text')?.focus();
+}
+
+function clearReplyTo() {
+    replyToMessage = null;
+    document.getElementById('chat-reply-bar')?.classList.add('hidden');
+}
+
+function formatDuration(sec) {
+    if (!sec) return '';
+    const m = Math.floor(sec / 60);
+    const s = String(sec % 60).padStart(2, '0');
+    return `${m}:${s}`;
+}
+
+function buildMessageInnerHtml(m) {
+    const mine = m.sender_id === currentUser.id;
+    const canDel = !m.is_deleted && (mine || currentUser.is_admin);
+    let bodyHtml = '';
+
+    if (m.is_deleted) {
+        bodyHtml = `<div class="msg-deleted">🚫 This message was deleted</div>`;
+    } else {
+        let replyHtml = '';
+        if (m.reply_to) {
+            const rPreview = m.reply_to.is_deleted
+                ? 'Message deleted'
+                : (m.reply_to.content || `[${m.reply_to.message_type}]`);
+            replyHtml = `
+                <div class="reply-quote">
+                    <div class="reply-quote-author">${esc(m.reply_to.sender_name)}</div>
+                    <div class="reply-quote-text">${esc(rPreview)}</div>
+                </div>
+            `;
+        }
+
         let mediaHtml = '';
         if (m.message_type === 'image' && m.file_url) {
             mediaHtml = `<img src="${esc(m.file_url)}" alt="image" onclick="openLightbox('${esc(m.file_url)}')">`;
         } else if (m.message_type === 'video' && m.file_url) {
             mediaHtml = `<video src="${esc(m.file_url)}" controls></video>`;
+        } else if (m.message_type === 'audio' && m.file_url) {
+            const dur = m.duration_sec ? `<span class="voice-dur">${formatDuration(m.duration_sec)}</span>` : '';
+            mediaHtml = `<div class="voice-note-box"><audio controls preload="metadata" src="${esc(m.file_url)}"></audio>${dur}</div>`;
         } else if (m.message_type === 'file' && m.file_url) {
             const sizeStr = m.file_size ? ` (${formatBytes(m.file_size)})` : '';
             mediaHtml = `<a class="file-chip" href="${esc(m.file_url)}" target="_blank" download>📎 ${esc(m.file_name || 'Download file')}${sizeStr}</a>`;
         }
+
+        bodyHtml = `${replyHtml}${m.content ? `<div>${esc(m.content)}</div>` : ''}${mediaHtml}`;
+    }
+
+    const actionsHtml = !m.is_deleted ? `
+        <div class="msg-hover-actions">
+            <button type="button" class="msg-act-btn" onclick="setReplyTo(${m.id})" title="Reply">↩</button>
+            ${canDel ? `<button type="button" class="msg-act-btn del" onclick="deleteMessage(${m.id})" title="Delete">🗑</button>` : ''}
+        </div>
+    ` : '';
+
+    const seen = mine && !m.is_deleted && m.id <= activePeerLastReadId;
+    const tickHtml = mine && !m.is_deleted
+        ? `<span class="read-tick ${seen ? 'seen' : ''}" data-tick-for="${m.id}" title="${seen ? 'Seen' : 'Sent'}">${seen ? '✓✓' : '✓'}</span>`
+        : '';
+
+    return `
+        ${!mine ? `<div class="msg-sender">${esc(m.sender_name)}</div>` : ''}
+        <div class="msg-bubble-wrap">
+            <div class="msg-bubble">${bodyHtml}</div>
+            ${actionsHtml}
+        </div>
+        <div class="msg-meta-line">
+            <span class="msg-time">${esc(timeAgo(m.created_at))}</span>
+            ${tickHtml}
+        </div>
+    `;
+}
+
+function updateReadReceiptTicks() {
+    document.querySelectorAll('[data-tick-for]').forEach(el => {
+        const msgId = Number(el.dataset.tickFor);
+        const seen = msgId <= activePeerLastReadId;
+        el.classList.toggle('seen', seen);
+        el.textContent = seen ? '✓✓' : '✓';
+        el.title = seen ? 'Seen' : 'Sent';
+    });
+}
+
+async function fetchMessages() {
+    if (!activeConvId) return;
+    const data = await api(`/conversations/${activeConvId}/messages?after_id=${lastMsgId}`);
+    if (typeof data.total_unread === 'number') {
+        updateUnreadBadges(data.total_unread);
+    }
+
+    if (typeof data.peer_last_read_id === 'number' && data.peer_last_read_id !== activePeerLastReadId) {
+        activePeerLastReadId = data.peer_last_read_id;
+        updateReadReceiptTicks();
+    }
+
+    // Apply soft-deletes synced from server
+    if (Array.isArray(data.deleted_ids)) {
+        data.deleted_ids.forEach(delId => {
+            const cached = messagesCache.get(delId);
+            if (cached && !cached.is_deleted) {
+                cached.is_deleted = true;
+                cached.content = null;
+                cached.file_url = null;
+                const row = document.querySelector(`[data-msg-id="${delId}"]`);
+                if (row) row.innerHTML = buildMessageInnerHtml(cached);
+            }
+        });
+    }
+
+    if (!data.messages.length) return;
+    const box = document.getElementById('messages-box');
+    data.messages.forEach(m => {
+        if (m.id > lastMsgId) lastMsgId = m.id;
+        messagesCache.set(m.id, m);
+        const mine = m.sender_id === currentUser.id;
         const row = document.createElement('div');
         row.className = `msg-row ${mine ? 'mine' : ''}`;
-        row.innerHTML = `
-            ${!mine ? `<div class="msg-sender">${esc(m.sender_name)}</div>` : ''}
-            <div class="msg-bubble">
-                ${m.content ? `<div>${esc(m.content)}</div>` : ''}
-                ${mediaHtml}
-            </div>
-            <div class="msg-time">${esc(timeAgo(m.created_at))}</div>
-        `;
+        row.dataset.msgId = String(m.id);
+        row.innerHTML = buildMessageInnerHtml(m);
         box.appendChild(row);
     });
     box.scrollTop = box.scrollHeight;
@@ -756,16 +1033,131 @@ async function sendMessage(e) {
     const fd = new FormData();
     fd.append('content', textEl.value);
     if (fileEl.files[0]) fd.append('file', fileEl.files[0]);
+    if (replyToMessage) fd.append('reply_to_id', String(replyToMessage.id));
     try {
         await api(`/conversations/${activeConvId}/messages`, { method: 'POST', body: fd });
         textEl.value = '';
         clearChatFile();
+        clearReplyTo();
         await fetchMessages();
     } catch (err) {
         showToast(err.message, 'error');
     } finally {
         btn.disabled = false;
     }
+}
+
+async function deleteMessage(msgId) {
+    if (!activeConvId) return;
+    const ok = await openDialog({
+        title: 'Delete Message',
+        message: 'Delete this message for everyone in this chat?',
+        confirmText: 'Delete',
+        danger: true,
+    });
+    if (!ok) return;
+    try {
+        await api(`/conversations/${activeConvId}/messages/${msgId}`, { method: 'DELETE' });
+        const cached = messagesCache.get(msgId);
+        if (cached) {
+            cached.is_deleted = true;
+            cached.content = null;
+            cached.file_url = null;
+            const row = document.querySelector(`[data-msg-id="${msgId}"]`);
+            if (row) row.innerHTML = buildMessageInnerHtml(cached);
+        }
+        showToast('Message deleted', 'info');
+    } catch (err) {
+        showToast(err.message, 'error');
+    }
+}
+
+/* ==================== VOICE NOTE RECORDER ==================== */
+async function startVoiceRecording() {
+    if (!activeConvId) return;
+    if (!navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
+        return showToast('Voice recording is not supported in this browser', 'error');
+    }
+    try {
+        voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        voiceChunks = [];
+        voiceCancelled = false;
+        voiceSeconds = 0;
+
+        const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+            ? 'audio/webm;codecs=opus'
+            : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
+        mediaRecorder = preferredMime ? new MediaRecorder(voiceStream, { mimeType: preferredMime }) : new MediaRecorder(voiceStream);
+
+        mediaRecorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) voiceChunks.push(ev.data);
+        };
+
+        mediaRecorder.onstop = async () => {
+            const dur = Math.max(1, voiceSeconds);
+            const mime = mediaRecorder?.mimeType || 'audio/webm';
+            cleanupVoiceRecorderUI();
+            if (voiceCancelled || !voiceChunks.length || !activeConvId) return;
+
+            const blob = new Blob(voiceChunks, { type: mime });
+            const ext = mime.includes('ogg') ? 'ogg' : (mime.includes('mp4') ? 'm4a' : 'webm');
+            const fd = new FormData();
+            fd.append('file', blob, `voice_${Date.now()}.${ext}`);
+            fd.append('message_type', 'audio');
+            fd.append('duration_sec', String(dur));
+            if (replyToMessage) fd.append('reply_to_id', String(replyToMessage.id));
+
+            try {
+                await api(`/conversations/${activeConvId}/messages`, { method: 'POST', body: fd });
+                clearReplyTo();
+                await fetchMessages();
+            } catch (err) {
+                showToast('Voice upload failed: ' + err.message, 'error');
+            }
+        };
+
+        mediaRecorder.start();
+        document.getElementById('chat-input-form')?.classList.add('hidden');
+        document.getElementById('voice-rec-bar')?.classList.remove('hidden');
+        document.getElementById('voice-rec-timer').textContent = '00:00';
+        clearInterval(voiceTimerInterval);
+        voiceTimerInterval = setInterval(() => {
+            voiceSeconds++;
+            const m = String(Math.floor(voiceSeconds / 60)).padStart(2, '0');
+            const s = String(voiceSeconds % 60).padStart(2, '0');
+            document.getElementById('voice-rec-timer').textContent = `${m}:${s}`;
+        }, 1000);
+    } catch (err) {
+        showToast('Microphone permission denied: ' + err.message, 'error');
+        cleanupVoiceRecorderUI();
+    }
+}
+
+function stopAndSendVoice() {
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        voiceCancelled = false;
+        mediaRecorder.stop();
+    }
+}
+
+function cancelVoiceRecording() {
+    voiceCancelled = true;
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.stop();
+    } else {
+        cleanupVoiceRecorderUI();
+    }
+}
+
+function cleanupVoiceRecorderUI() {
+    clearInterval(voiceTimerInterval);
+    voiceTimerInterval = null;
+    if (voiceStream) {
+        voiceStream.getTracks().forEach(t => t.stop());
+        voiceStream = null;
+    }
+    document.getElementById('voice-rec-bar')?.classList.add('hidden');
+    document.getElementById('chat-input-form')?.classList.remove('hidden');
 }
 
 /* ==================== WEBRTC VOICE & VIDEO CALLS ==================== */

@@ -84,6 +84,25 @@ CREATE TABLE IF NOT EXISTS posts (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS post_likes (
+    post_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (post_id, user_id),
+    FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS post_comments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS stories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -118,6 +137,8 @@ CREATE TABLE IF NOT EXISTS conversation_members (
     conversation_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL,
     role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member')),
+    last_read_message_id INTEGER NOT NULL DEFAULT 0,
+    last_read_at TEXT DEFAULT NULL,
     joined_at TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (conversation_id, user_id),
     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
@@ -128,14 +149,18 @@ CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     conversation_id INTEGER NOT NULL,
     sender_id INTEGER NOT NULL,
-    message_type TEXT NOT NULL CHECK (message_type IN ('text', 'image', 'video', 'file')),
+    message_type TEXT NOT NULL CHECK (message_type IN ('text', 'image', 'video', 'audio', 'file')),
     content TEXT DEFAULT NULL,
     file_url TEXT DEFAULT NULL,
     file_name TEXT DEFAULT NULL,
     file_size INTEGER DEFAULT NULL,
+    duration_sec INTEGER DEFAULT NULL,
+    reply_to_id INTEGER DEFAULT NULL,
+    deleted_at TEXT DEFAULT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
-    FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE
+    FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (reply_to_id) REFERENCES messages(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS calls (
@@ -174,6 +199,7 @@ CREATE TABLE IF NOT EXISTS admin_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_posts_user_created ON posts(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_post_comments_post_id ON post_comments(post_id, id);
 CREATE INDEX IF NOT EXISTS idx_stories_expires ON stories(expires_at);
 CREATE INDEX IF NOT EXISTS idx_messages_conv_id ON messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_calls_conv_status ON calls(conversation_id, status);
@@ -183,26 +209,85 @@ SQL;
 
         $pdo->exec($schema);
 
-        // Safe column migrations for existing SQLite databases
-        $cols = $pdo->query("PRAGMA table_info(users)")->fetchAll();
-        $existingCols = [];
-        foreach ($cols as $col) {
-            $existingCols[$col['name'] ?? ''] = true;
-        }
-        if (!isset($existingCols['role'])) {
+        // Safe column migrations for existing SQLite databases: users
+        $userCols = self::tableColumns($pdo, 'users');
+        if (!isset($userCols['role'])) {
             $pdo->exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
         }
-        if (!isset($existingCols['is_banned'])) {
+        if (!isset($userCols['is_banned'])) {
             $pdo->exec("ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0");
         }
-        if (!isset($existingCols['ban_reason'])) {
+        if (!isset($userCols['ban_reason'])) {
             $pdo->exec("ALTER TABLE users ADD COLUMN ban_reason TEXT DEFAULT NULL");
         }
-        if (!isset($existingCols['banned_at'])) {
+        if (!isset($userCols['banned_at'])) {
             $pdo->exec("ALTER TABLE users ADD COLUMN banned_at TEXT DEFAULT NULL");
         }
 
+        // Safe column migrations: conversation_members (unread count & read receipts)
+        $cmCols = self::tableColumns($pdo, 'conversation_members');
+        if (!isset($cmCols['last_read_message_id'])) {
+            $pdo->exec("ALTER TABLE conversation_members ADD COLUMN last_read_message_id INTEGER NOT NULL DEFAULT 0");
+        }
+        if (!isset($cmCols['last_read_at'])) {
+            $pdo->exec("ALTER TABLE conversation_members ADD COLUMN last_read_at TEXT DEFAULT NULL");
+        }
+
+        // Safe table rebuild for messages if CHECK constraint doesn't yet include 'audio' or Phase 2 cols
+        $msgSql = (string)$pdo->query("SELECT sql FROM sqlite_master WHERE type='table' AND name='messages'")->fetchColumn();
+        if ($msgSql !== '' && strpos($msgSql, "'audio'") === false) {
+            $msgCols = self::tableColumns($pdo, 'messages');
+            $durExpr = isset($msgCols['duration_sec']) ? 'duration_sec' : 'NULL';
+            $repExpr = isset($msgCols['reply_to_id']) ? 'reply_to_id' : 'NULL';
+            $delExpr = isset($msgCols['deleted_at']) ? 'deleted_at' : 'NULL';
+
+            $pdo->exec('PRAGMA foreign_keys = OFF;');
+            $pdo->beginTransaction();
+            try {
+                $pdo->exec(<<<'SQL'
+CREATE TABLE messages_v2 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id INTEGER NOT NULL,
+    sender_id INTEGER NOT NULL,
+    message_type TEXT NOT NULL CHECK (message_type IN ('text', 'image', 'video', 'audio', 'file')),
+    content TEXT DEFAULT NULL,
+    file_url TEXT DEFAULT NULL,
+    file_name TEXT DEFAULT NULL,
+    file_size INTEGER DEFAULT NULL,
+    duration_sec INTEGER DEFAULT NULL,
+    reply_to_id INTEGER DEFAULT NULL,
+    deleted_at TEXT DEFAULT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
+    FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (reply_to_id) REFERENCES messages(id) ON DELETE SET NULL
+);
+SQL);
+                $pdo->exec("INSERT INTO messages_v2 (id, conversation_id, sender_id, message_type, content, file_url, file_name, file_size, duration_sec, reply_to_id, deleted_at, created_at)
+                            SELECT id, conversation_id, sender_id, message_type, content, file_url, file_name, file_size, {$durExpr}, {$repExpr}, {$delExpr}, created_at FROM messages");
+                $pdo->exec('DROP TABLE messages');
+                $pdo->exec('ALTER TABLE messages_v2 RENAME TO messages');
+                $pdo->exec('CREATE INDEX IF NOT EXISTS idx_messages_conv_id ON messages(conversation_id, id)');
+                $pdo->commit();
+            } catch (Throwable $e) {
+                $pdo->rollBack();
+                $pdo->exec('PRAGMA foreign_keys = ON;');
+                throw $e;
+            }
+            $pdo->exec('PRAGMA foreign_keys = ON;');
+        }
+
         self::seedDefaultAdmin($pdo);
+    }
+
+    private static function tableColumns(PDO $pdo, string $table): array
+    {
+        $cols = $pdo->query("PRAGMA table_info({$table})")->fetchAll();
+        $map = [];
+        foreach ($cols as $col) {
+            $map[$col['name'] ?? ''] = true;
+        }
+        return $map;
     }
 
     public static function seedDefaultAdmin(PDO $pdo): void

@@ -14,10 +14,13 @@ A lightweight, self-hosted **PHP + SQLite** social & messenger platform with a m
 - **User Profile, Posts & Stories**
   - Profile page view, profile photo upload, bio editor
   - Create posts with text only, photo only, or photo + text
+  - Post Like / Unlike and Comment / Delete Comment
   - 24-hour Stories (image, video, or text) with view tracking
   - Friend search, send/accept/decline friend requests
 - **Personal & Group Chat**
   - 1-on-1 direct messaging and group chats
+  - Unread message count badges & Read Receipts (`✓` / `✓✓`)
+  - Voice Messages (Audio Notes), Message Reply & Soft-Delete
   - Share images, videos, and files with automatic MIME validation
 - **Voice & Video Calls**
   - WebRTC peer-to-peer audio/video calling with SQLite-backed HTTP signaling (STUN/TURN configurable in `config/config.php`)
