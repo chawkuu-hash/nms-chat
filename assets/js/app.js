@@ -887,17 +887,20 @@ async function selectConversation(convId, title, type, avatarUrl = DEFAULT_AVATA
     clearReplyTo();
     cancelVoiceRecording();
 
-    document.getElementById('chat-layout')?.classList.add('mobile-chat-open');
-    document.getElementById('chat-empty').classList.add('hidden');
-    document.getElementById('chat-active').classList.remove('hidden');
-    document.getElementById('chat-title').textContent = title;
-    document.getElementById('chat-subtitle').textContent = type === 'group' ? 'Group Chat' : 'Direct Message';
-    document.getElementById('chat-peer-avatar').src = avatarUrl || DEFAULT_AVATAR;
-    document.getElementById('messages-box').innerHTML = '';
-
     // Locally zero out unread on selected conversation immediately
     const c = conversationsCache.find(item => item.id === convId);
     if (c) c.unread_count = 0;
+
+    document.getElementById('chat-layout')?.classList.add('mobile-chat-open');
+    document.getElementById('chat-empty').classList.add('hidden');
+    document.getElementById('chat-active').classList.remove('hidden');
+    document.getElementById('chat-title').textContent = (c && c.peer && c.peer.username) ? c.peer.username : title;
+    document.getElementById('chat-subtitle').textContent = type === 'group'
+        ? (c && c.members ? `Group • ${c.members.length} members` : 'Group Chat')
+        : ((c && c.peer && c.peer.phone) ? c.peer.phone : '');
+    document.getElementById('chat-peer-avatar').src = avatarUrl || DEFAULT_AVATAR;
+    document.getElementById('messages-box').innerHTML = '';
+
     filterConversations();
 
     await fetchMessages();

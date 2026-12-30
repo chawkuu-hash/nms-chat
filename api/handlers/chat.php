@@ -104,14 +104,21 @@ function nms_hydrate_conversation(PDO $pdo, array $conv, int $meId): array
 
     $myLastReadId = 0;
     $peerLastReadId = 0;
-    foreach ($members as &$m) {
-        $m['id'] = (int)$m['id'];
-        $m['last_read_message_id'] = (int)$m['last_read_message_id'];
-        if ($m['id'] === $meId) {
-            $myLastReadId = $m['last_read_message_id'];
+    $peer = null;
+    foreach ($members as $idx => $member) {
+        $uid = (int)$member['id'];
+        $lastRead = (int)$member['last_read_message_id'];
+        $members[$idx]['id'] = $uid;
+        $members[$idx]['last_read_message_id'] = $lastRead;
+
+        if ($uid === $meId) {
+            $myLastReadId = $lastRead;
         } else {
-            if ($m['last_read_message_id'] > $peerLastReadId) {
-                $peerLastReadId = $m['last_read_message_id'];
+            if ($lastRead > $peerLastReadId) {
+                $peerLastReadId = $lastRead;
+            }
+            if ($conv['type'] === 'direct' && $peer === null) {
+                $peer = $members[$idx];
             }
         }
     }
@@ -134,16 +141,6 @@ function nms_hydrate_conversation(PDO $pdo, array $conv, int $meId): array
     $lastStmt->execute([$convId]);
     $lastRow = $lastStmt->fetch() ?: null;
     $lastMsg = $lastRow ? nms_format_message($lastRow) : null;
-
-    $peer = null;
-    if ($conv['type'] === 'direct') {
-        foreach ($members as $m) {
-            if ($m['id'] !== $meId) {
-                $peer = $m;
-                break;
-            }
-        }
-    }
 
     return [
         'id' => $convId,

@@ -659,6 +659,6 @@ $nmsBaseHref = htmlspecialchars($nmsScheme . '://' . $nmsHost . '/image/nms/', E
         </div>
     </div>
 
-    <script src="assets/js/app.js?v=5"></script>
+    <script src="assets/js/app.js?v=6"></script>
 </body>
 </html>
