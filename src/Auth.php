@@ -74,8 +74,17 @@ final class Auth
             Response::error('Account is banned' . ($reason !== '' ? ': ' . $reason : ''), 403);
         }
 
-        $pdo->prepare("UPDATE users SET last_seen_at = datetime('now') WHERE id = ?")
-            ->execute([$user['id']]);
+        // Throttle last_seen_at writes to at most once every 60 seconds to avoid SQLite write locks during polling
+        $lastSeenTs = !empty($user['last_seen_at']) ? strtotime($user['last_seen_at'] . ' UTC') : 0;
+        if (!$lastSeenTs || (time() - $lastSeenTs) >= 60) {
+            try {
+                $pdo->prepare("UPDATE users SET last_seen_at = datetime('now') WHERE id = ?")
+                    ->execute([$user['id']]);
+                $user['last_seen_at'] = gmdate('Y-m-d H:i:s');
+            } catch (Throwable $_) {
+                // Non-critical presence update; never block user requests if DB is momentarily busy
+            }
+        }
 
         $user['id'] = (int)$user['id'];
         $user['is_banned'] = false;

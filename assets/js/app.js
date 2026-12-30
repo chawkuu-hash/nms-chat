@@ -1,4 +1,7 @@
-const BASE_URL = 'https://fgk.ije.mybluehost.me/image/nms/';
+const DEFAULT_BASE_URL = 'https://fgk.ije.mybluehost.me/image/nms/';
+const BASE_URL = (typeof window !== 'undefined' && window.location.protocol.startsWith('http') && window.location.pathname.includes('/image/nms'))
+    ? `${window.location.origin}/image/nms/`
+    : DEFAULT_BASE_URL;
 const API_BASE = `${BASE_URL}api`;
 let authToken = localStorage.getItem('nms_token') || '';
 let currentUser = null;
@@ -12,6 +15,8 @@ let unreadPollTimer = null;
 let activePeerLastReadId = 0;
 let replyToMessage = null;
 let messagesCache = new Map();
+let storiesCache = [];
+let isFetchingMessages = false;
 
 // Voice Note Recorder state
 let mediaRecorder = null;
@@ -42,15 +47,24 @@ async function api(path, options = {}) {
         headers['Content-Type'] = 'application/json';
     }
     const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
-    const json = await res.json();
+    const raw = await res.text();
+    let json;
+    try {
+        json = JSON.parse(raw);
+    } catch (_) {
+        throw new Error(`Server busy or unreachable (HTTP ${res.status})`);
+    }
     if (!json.ok) throw new Error(json.error || 'Request failed');
     return json.data;
 }
 
 function esc(str) {
-    const d = document.createElement('div');
-    d.textContent = str ?? '';
-    return d.innerHTML;
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 function showToast(message, type = 'info') {
@@ -291,7 +305,7 @@ function updateTopUser() {
     if (compAv) compAv.src = currentUser.avatar_url || DEFAULT_AVATAR;
 }
 
-function switchTab(tab) {
+function switchTab(tab, skipAutoLoad = false) {
     if (tab === 'admin' && (!currentUser || !currentUser.is_admin)) {
         tab = 'feed';
     }
@@ -299,6 +313,7 @@ function switchTab(tab) {
     document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
     document.getElementById(`tab-${tab}`)?.classList.remove('hidden');
 
+    if (skipAutoLoad) return;
     if (tab === 'feed') {
         loadStories();
         loadFeedPosts();
@@ -322,6 +337,7 @@ async function refreshFriendRequestDot() {
 /* ==================== STORIES ==================== */
 async function loadStories() {
     const data = await api('/stories');
+    storiesCache = data.stories || [];
     const box = document.getElementById('stories-list');
     const addHtml = `
         <div class="story-item" onclick="openModal('story-modal')">
@@ -329,8 +345,8 @@ async function loadStories() {
             <span class="story-name">Add Story</span>
         </div>
     `;
-    const itemsHtml = data.stories.map(s => `
-        <div class="story-item" onclick='viewStory(${JSON.stringify(s).replace(/'/g, "&#39;")})'>
+    const itemsHtml = storiesCache.map((s, idx) => `
+        <div class="story-item" onclick="viewStoryByIndex(${idx})">
             <div class="story-ring ${s.viewed_by_me ? 'viewed' : ''}">
                 <img src="${esc(s.avatar_url || DEFAULT_AVATAR)}" alt="${esc(s.username)}">
             </div>
@@ -338,6 +354,11 @@ async function loadStories() {
         </div>
     `).join('');
     box.innerHTML = addHtml + itemsHtml;
+}
+
+function viewStoryByIndex(idx) {
+    const s = storiesCache[idx];
+    if (s) viewStory(s);
 }
 
 async function submitStory() {
@@ -789,7 +810,7 @@ function renderConversations(list) {
         const avatar = c.avatar_url || DEFAULT_AVATAR;
         const unread = c.unread_count || 0;
         return `
-        <div class="conv-item ${c.id === activeConvId ? 'active' : ''}" onclick="selectConversation(${c.id}, '${esc(c.title).replace(/'/g, "\\'")}', '${esc(c.type)}', '${esc(avatar).replace(/'/g, "\\'")}')">
+        <div class="conv-item ${c.id === activeConvId ? 'active' : ''}" onclick="selectConversationById(${c.id})">
             <img src="${esc(avatar)}" class="avatar-sm" alt="">
             <div class="conv-info">
                 <div class="conv-title-row">
@@ -806,12 +827,29 @@ function renderConversations(list) {
     }).join('') || '<div class="empty-state">No conversations yet.</div>';
 }
 
+function selectConversationById(convId) {
+    const c = conversationsCache.find(item => item.id === Number(convId));
+    if (!c) return;
+    selectConversation(c.id, c.title || 'Chat', c.type || 'direct', c.avatar_url || DEFAULT_AVATAR);
+}
+
 async function openDirectChat(userId) {
-    const data = await api('/conversations/direct', { method: 'POST', body: JSON.stringify({ user_id: userId }) });
-    switchTab('chat');
-    await loadConversations();
-    const c = data.conversation;
-    selectConversation(c.id, c.title, c.type, c.avatar_url || DEFAULT_AVATAR);
+    try {
+        const data = await api('/conversations/direct', { method: 'POST', body: JSON.stringify({ user_id: Number(userId) }) });
+        const c = data.conversation;
+        const existingIdx = conversationsCache.findIndex(item => item.id === c.id);
+        if (existingIdx >= 0) {
+            conversationsCache[existingIdx] = c;
+        } else {
+            conversationsCache.unshift(c);
+        }
+        switchTab('chat', true);
+        filterConversations();
+        await selectConversation(c.id, c.title || 'Direct Chat', c.type || 'direct', c.avatar_url || DEFAULT_AVATAR);
+        document.getElementById('chat-text')?.focus();
+    } catch (err) {
+        showToast(err.message || 'Could not open chat', 'error');
+    }
 }
 
 async function openGroupModal() {
@@ -982,44 +1020,55 @@ function updateReadReceiptTicks() {
 }
 
 async function fetchMessages() {
-    if (!activeConvId) return;
-    const data = await api(`/conversations/${activeConvId}/messages?after_id=${lastMsgId}`);
-    if (typeof data.total_unread === 'number') {
-        updateUnreadBadges(data.total_unread);
-    }
+    if (!activeConvId || isFetchingMessages) return;
+    const targetConvId = activeConvId;
+    isFetchingMessages = true;
+    try {
+        const data = await api(`/conversations/${targetConvId}/messages?after_id=${lastMsgId}`);
+        if (targetConvId !== activeConvId) return;
 
-    if (typeof data.peer_last_read_id === 'number' && data.peer_last_read_id !== activePeerLastReadId) {
-        activePeerLastReadId = data.peer_last_read_id;
-        updateReadReceiptTicks();
-    }
+        if (typeof data.total_unread === 'number') {
+            updateUnreadBadges(data.total_unread);
+        }
 
-    // Apply soft-deletes synced from server
-    if (Array.isArray(data.deleted_ids)) {
-        data.deleted_ids.forEach(delId => {
-            const cached = messagesCache.get(delId);
-            if (cached && !cached.is_deleted) {
-                cached.is_deleted = true;
-                cached.content = null;
-                cached.file_url = null;
-                const row = document.querySelector(`[data-msg-id="${delId}"]`);
-                if (row) row.innerHTML = buildMessageInnerHtml(cached);
-            }
+        if (typeof data.peer_last_read_id === 'number' && data.peer_last_read_id !== activePeerLastReadId) {
+            activePeerLastReadId = data.peer_last_read_id;
+            updateReadReceiptTicks();
+        }
+
+        // Apply soft-deletes synced from server
+        if (Array.isArray(data.deleted_ids)) {
+            data.deleted_ids.forEach(delId => {
+                const cached = messagesCache.get(delId);
+                if (cached && !cached.is_deleted) {
+                    cached.is_deleted = true;
+                    cached.content = null;
+                    cached.file_url = null;
+                    const row = document.querySelector(`[data-msg-id="${delId}"]`);
+                    if (row) row.innerHTML = buildMessageInnerHtml(cached);
+                }
+            });
+        }
+
+        if (!data.messages.length) return;
+        const box = document.getElementById('messages-box');
+        data.messages.forEach(m => {
+            if (m.id > lastMsgId) lastMsgId = m.id;
+            if (messagesCache.has(m.id)) return;
+            messagesCache.set(m.id, m);
+            const mine = m.sender_id === currentUser.id;
+            const row = document.createElement('div');
+            row.className = `msg-row ${mine ? 'mine' : ''}`;
+            row.dataset.msgId = String(m.id);
+            row.innerHTML = buildMessageInnerHtml(m);
+            box.appendChild(row);
         });
+        box.scrollTop = box.scrollHeight;
+    } catch (_) {
+        // Silent retry on next poll interval
+    } finally {
+        isFetchingMessages = false;
     }
-
-    if (!data.messages.length) return;
-    const box = document.getElementById('messages-box');
-    data.messages.forEach(m => {
-        if (m.id > lastMsgId) lastMsgId = m.id;
-        messagesCache.set(m.id, m);
-        const mine = m.sender_id === currentUser.id;
-        const row = document.createElement('div');
-        row.className = `msg-row ${mine ? 'mine' : ''}`;
-        row.dataset.msgId = String(m.id);
-        row.innerHTML = buildMessageInnerHtml(m);
-        box.appendChild(row);
-    });
-    box.scrollTop = box.scrollHeight;
 }
 
 async function sendMessage(e) {
@@ -1719,16 +1768,20 @@ async function adminKickFromGroup(groupId, userId, name) {
 }
 
 async function adminOpenGroupChat(groupId, title) {
-    const grp = (adminDataCache?.groups || []).find(g => g.id === groupId);
-    if (grp && !grp.members.some(m => m.id === currentUser.id)) {
-        await api(`/admin/groups/${groupId}/members`, {
-            method: 'POST',
-            body: JSON.stringify({ action: 'add', user_id: currentUser.id }),
-        });
+    try {
+        const grp = (adminDataCache?.groups || []).find(g => g.id === groupId);
+        if (grp && !grp.members.some(m => m.id === currentUser.id)) {
+            await api(`/admin/groups/${groupId}/members`, {
+                method: 'POST',
+                body: JSON.stringify({ action: 'add', user_id: currentUser.id }),
+            });
+        }
+        switchTab('chat', true);
+        await loadConversations();
+        await selectConversation(groupId, title, 'group', DEFAULT_AVATAR);
+    } catch (err) {
+        showToast(err.message, 'error');
     }
-    switchTab('chat');
-    await loadConversations();
-    selectConversation(groupId, title, 'group', DEFAULT_AVATAR);
 }
 
 async function adminDeleteGroup(groupId, title) {

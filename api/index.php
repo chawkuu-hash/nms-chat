@@ -51,31 +51,35 @@ if ($route === '/' || $route === '/health') {
 $segments = explode('/', ltrim($route, '/'));
 $resource = $segments[0] ?? '';
 
-switch ($resource) {
-    case 'auth':
-        require __DIR__ . '/handlers/auth.php';
-        break;
-    case 'users':
-        require __DIR__ . '/handlers/users.php';
-        break;
-    case 'friends':
-        require __DIR__ . '/handlers/friends.php';
-        break;
-    case 'posts':
-        require __DIR__ . '/handlers/posts.php';
-        break;
-    case 'stories':
-        require __DIR__ . '/handlers/stories.php';
-        break;
-    case 'conversations':
-        require __DIR__ . '/handlers/chat.php';
-        break;
-    case 'calls':
-        require __DIR__ . '/handlers/calls.php';
-        break;
-    case 'admin':
-        require __DIR__ . '/handlers/admin.php';
-        break;
-    default:
-        Response::error('Endpoint not found', 404);
+try {
+    switch ($resource) {
+        case 'auth':
+            require __DIR__ . '/handlers/auth.php';
+            break;
+        case 'users':
+            require __DIR__ . '/handlers/users.php';
+            break;
+        case 'friends':
+            require __DIR__ . '/handlers/friends.php';
+            break;
+        case 'posts':
+            require __DIR__ . '/handlers/posts.php';
+            break;
+        case 'stories':
+            require __DIR__ . '/handlers/stories.php';
+            break;
+        case 'conversations':
+            require __DIR__ . '/handlers/chat.php';
+            break;
+        case 'calls':
+            require __DIR__ . '/handlers/calls.php';
+            break;
+        case 'admin':
+            require __DIR__ . '/handlers/admin.php';
+            break;
+        default:
+            Response::error('Endpoint not found', 404);
+    }
+} catch (Throwable $e) {
+    Response::error('Server error: ' . $e->getMessage(), 500);
 }

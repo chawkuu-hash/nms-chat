@@ -21,15 +21,38 @@ final class Database
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES => false,
+            PDO::ATTR_TIMEOUT => 15,
         ]);
 
-        // Enable WAL mode and busy timeout for concurrent chat/call polling
+        // Enable WAL mode, normal sync, and 15s busy timeout for concurrent chat/call polling
+        $pdo->exec('PRAGMA busy_timeout = 15000;');
         $pdo->exec('PRAGMA journal_mode = WAL;');
-        $pdo->exec('PRAGMA busy_timeout = 5000;');
+        $pdo->exec('PRAGMA synchronous = NORMAL;');
         $pdo->exec('PRAGMA foreign_keys = ON;');
 
         self::$pdo = $pdo;
         return self::$pdo;
+    }
+
+    public static function writeWithRetry(callable $fn, int $maxAttempts = 4)
+    {
+        $attempt = 0;
+        while (true) {
+            try {
+                return $fn();
+            } catch (PDOException $e) {
+                $attempt++;
+                $msg = strtolower($e->getMessage());
+                $isLocked = strpos($msg, 'database is locked') !== false || strpos($msg, 'database table is locked') !== false;
+                if (!$isLocked || $attempt >= $maxAttempts) {
+                    throw $e;
+                }
+                if (self::$pdo !== null && self::$pdo->inTransaction()) {
+                    try { self::$pdo->rollBack(); } catch (Throwable $_) {}
+                }
+                usleep(random_int(60000, 180000) * $attempt);
+            }
+        }
     }
 
     public static function migrate(): void

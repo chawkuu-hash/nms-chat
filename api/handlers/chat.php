@@ -8,13 +8,23 @@ $thirdSeg = $segments[3] ?? '';
 $pdo = Database::pdo();
 $input = nms_input();
 
-function nms_assert_member(PDO $pdo, int $convId, int $userId): void
+function nms_assert_member(PDO $pdo, int $convId, int $userId): array
 {
-    $stmt = $pdo->prepare('SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ? LIMIT 1');
+    $stmt = $pdo->prepare(
+        'SELECT role, COALESCE(last_read_message_id, 0) AS last_read_message_id
+         FROM conversation_members
+         WHERE conversation_id = ? AND user_id = ?
+         LIMIT 1'
+    );
     $stmt->execute([$convId, $userId]);
-    if (!$stmt->fetch()) {
+    $row = $stmt->fetch();
+    if (!$row) {
         Response::error('Forbidden: not a member of this conversation', 403);
     }
+    return [
+        'role' => $row['role'],
+        'last_read_message_id' => (int)$row['last_read_message_id'],
+    ];
 }
 
 function nms_total_unread(PDO $pdo, int $meId): int
@@ -196,14 +206,17 @@ if ($method === 'POST' && $action === 'direct') {
     $conv = $find->fetch();
 
     if (!$conv) {
-        $pdo->beginTransaction();
-        $pdo->prepare("INSERT INTO conversations (type, created_by) VALUES ('direct', ?)")
-            ->execute([$me['id']]);
-        $convId = (int)$pdo->lastInsertId();
-        $insMem = $pdo->prepare("INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, 'member')");
-        $insMem->execute([$convId, $me['id']]);
-        $insMem->execute([$convId, $otherId]);
-        $pdo->commit();
+        $convId = Database::writeWithRetry(function () use ($pdo, $me, $otherId): int {
+            $pdo->beginTransaction();
+            $pdo->prepare("INSERT INTO conversations (type, created_by) VALUES ('direct', ?)")
+                ->execute([$me['id']]);
+            $cid = (int)$pdo->lastInsertId();
+            $insMem = $pdo->prepare("INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, 'member')");
+            $insMem->execute([$cid, $me['id']]);
+            $insMem->execute([$cid, $otherId]);
+            $pdo->commit();
+            return $cid;
+        });
 
         $get = $pdo->prepare('SELECT * FROM conversations WHERE id = ?');
         $get->execute([$convId]);
@@ -305,7 +318,8 @@ if ($method === 'POST' && is_numeric($action) && $subAction === 'read') {
 /* GET /api/conversations/{id}/messages */
 if ($method === 'GET' && is_numeric($action) && $subAction === 'messages' && $thirdSeg === '') {
     $convId = (int)$action;
-    nms_assert_member($pdo, $convId, $me['id']);
+    $membership = nms_assert_member($pdo, $convId, $me['id']);
+    $myLastReadId = $membership['last_read_message_id'];
 
     $afterId = max(0, (int)($_GET['after_id'] ?? 0));
     $limit = max(1, min(100, (int)($_GET['limit'] ?? 50)));
@@ -332,17 +346,22 @@ if ($method === 'GET' && is_numeric($action) && $subAction === 'messages' && $th
 
     $messages = array_map('nms_format_message', $rows);
 
+    // Only write to SQLite when there are actually unread messages above myLastReadId
     if ($markRead) {
         $latestStmt = $pdo->prepare('SELECT COALESCE(MAX(id), 0) FROM messages WHERE conversation_id = ?');
         $latestStmt->execute([$convId]);
         $latestId = (int)$latestStmt->fetchColumn();
-        if ($latestId > 0) {
-            $pdo->prepare(
-                "UPDATE conversation_members
-                 SET last_read_message_id = CASE WHEN COALESCE(last_read_message_id, 0) < ? THEN ? ELSE last_read_message_id END,
-                     last_read_at = datetime('now')
-                 WHERE conversation_id = ? AND user_id = ?"
-            )->execute([$latestId, $latestId, $convId, $me['id']]);
+        if ($latestId > $myLastReadId) {
+            try {
+                Database::writeWithRetry(function () use ($pdo, $latestId, $convId, $me) {
+                    $pdo->prepare(
+                        "UPDATE conversation_members
+                         SET last_read_message_id = CASE WHEN COALESCE(last_read_message_id, 0) < ? THEN ? ELSE last_read_message_id END,
+                             last_read_at = datetime('now')
+                         WHERE conversation_id = ? AND user_id = ?"
+                    )->execute([$latestId, $latestId, $convId, $me['id']]);
+                });
+            } catch (Throwable $_) {}
         }
     }
 
@@ -396,30 +415,34 @@ if ($method === 'POST' && is_numeric($action) && $subAction === 'messages' && $t
         Response::error('Message must include text content or a file', 422);
     }
 
-    $stmt = $pdo->prepare(
-        'INSERT INTO messages (conversation_id, sender_id, message_type, content, file_url, file_name, file_size, duration_sec, reply_to_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    );
-    $stmt->execute([
-        $convId,
-        $me['id'],
-        $msgType,
-        $content !== '' ? $content : null,
-        $fileUrl,
-        $fileName,
-        $fileSize,
-        $durationSec,
-        $replyToId > 0 ? $replyToId : null,
-    ]);
-    $msgId = (int)$pdo->lastInsertId();
+    $msgId = Database::writeWithRetry(function () use ($pdo, $convId, $me, $msgType, $content, $fileUrl, $fileName, $fileSize, $durationSec, $replyToId): int {
+        $stmt = $pdo->prepare(
+            'INSERT INTO messages (conversation_id, sender_id, message_type, content, file_url, file_name, file_size, duration_sec, reply_to_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        );
+        $stmt->execute([
+            $convId,
+            $me['id'],
+            $msgType,
+            $content !== '' ? $content : null,
+            $fileUrl,
+            $fileName,
+            $fileSize,
+            $durationSec,
+            $replyToId > 0 ? $replyToId : null,
+        ]);
+        $id = (int)$pdo->lastInsertId();
 
-    // Advance sender's own read pointer
-    $pdo->prepare(
-        "UPDATE conversation_members
-         SET last_read_message_id = CASE WHEN COALESCE(last_read_message_id, 0) < ? THEN ? ELSE last_read_message_id END,
-             last_read_at = datetime('now')
-         WHERE conversation_id = ? AND user_id = ?"
-    )->execute([$msgId, $msgId, $convId, $me['id']]);
+        // Advance sender's own read pointer
+        $pdo->prepare(
+            "UPDATE conversation_members
+             SET last_read_message_id = CASE WHEN COALESCE(last_read_message_id, 0) < ? THEN ? ELSE last_read_message_id END,
+                 last_read_at = datetime('now')
+             WHERE conversation_id = ? AND user_id = ?"
+        )->execute([$id, $id, $convId, $me['id']]);
+
+        return $id;
+    });
 
     $get = $pdo->prepare(
         'SELECT m.*,

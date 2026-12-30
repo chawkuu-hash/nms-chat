@@ -1,9 +1,14 @@
+<?php
+$nmsScheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+$nmsHost = $_SERVER['HTTP_HOST'] ?? 'fgk.ije.mybluehost.me';
+$nmsBaseHref = htmlspecialchars($nmsScheme . '://' . $nmsHost . '/image/nms/', ENT_QUOTES, 'UTF-8');
+?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <base href="https://fgk.ije.mybluehost.me/image/nms/">
+    <base href="<?= $nmsBaseHref ?>">
     <title>NMS — Social, Chat &amp; Call</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -654,6 +659,6 @@
         </div>
     </div>
 
-    <script src="assets/js/app.js?v=4"></script>
+    <script src="assets/js/app.js?v=5"></script>
 </body>
 </html>
